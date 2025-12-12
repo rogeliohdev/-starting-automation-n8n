@@ -1,0 +1,104 @@
+# Docker Compose Configuration for n8n Automation Platform
+# This file defines a complete automation environment with database persistence
+version: '3.8'
+
+services:
+  # =============================================================================
+  # DATABASE SERVICE - PostgreSQL
+  # Why do we need this? n8n needs to store workflows, execution history,
+  # credentials, and settings. PostgreSQL provides reliable, concurrent access.
+  # =============================================================================
+  postgres:
+    image: postgres:15                    # Official PostgreSQL image, version 15
+    restart: always                       # Auto-restart if container crashes
+    
+    # Database configuration using environment variables from .env file
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-n8n}           # Database username
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-n8n}   # Database password
+      - POSTGRES_DB=${POSTGRES_DB:-n8n}               # Database name
+      - POSTGRES_NON_ROOT_USER=${POSTGRES_USER:-n8n}  # Non-root user for security
+      - POSTGRES_NON_ROOT_PASSWORD=${POSTGRES_PASSWORD:-n8n}
+    
+    # Persistent storage - data survives container restarts
+    volumes:
+      - postgres_storage:/var/lib/postgresql/data     # Mount named volume for data
+    
+    # Health check - ensures database is ready before starting n8n
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h localhost -U n8n -d n8n']  # Test DB connection
+      interval: 5s                        # Check every 5 seconds
+      timeout: 5s                         # Wait 5 seconds for response
+      retries: 10                         # Retry 10 times before marking unhealthy
+    
+    # Internal network for secure communication between services
+    networks:
+      - n8n_network
+
+  # =============================================================================
+  # APPLICATION SERVICE - n8n Workflow Automation
+  # This is the main application that provides the web interface and runs workflows
+  # =============================================================================
+  n8n:
+    image: n8nio/n8n                      # Official n8n image
+    restart: always                       # Auto-restart if container crashes
+    
+    # Application configuration
+    environment:
+      # Database connection settings - tells n8n to use PostgreSQL
+      - DB_TYPE=postgresdb                              # Use PostgreSQL (not SQLite)
+      - DB_POSTGRESDB_HOST=postgres                     # Database host (service name)
+      - DB_POSTGRESDB_PORT=5432                         # PostgreSQL default port
+      - DB_POSTGRESDB_DATABASE=${POSTGRES_DB:-n8n}      # Database name to connect to
+      - DB_POSTGRESDB_USER=${POSTGRES_USER:-n8n}        # Database username
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD:-n8n} # Database password
+      
+      # Security settings - basic authentication for web interface
+      - N8N_BASIC_AUTH_ACTIVE=true                      # Enable login requirement
+      - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER:-admin}     # Web interface username
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_BASIC_AUTH_PASSWORD:-admin} # Web interface password
+      
+      # Application settings
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-UTC}       # Timezone for workflow scheduling
+      - N8N_HOST=${N8N_HOST:-localhost}                 # Hostname for the application
+      - N8N_PORT=5678                                   # Internal port (inside container)
+      - N8N_PROTOCOL=${N8N_PROTOCOL:-http}              # Use HTTP (not HTTPS)
+      - WEBHOOK_URL=${WEBHOOK_URL:-http://localhost:5678} # URL for webhook endpoints
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:-}      # Key for encrypting sensitive data
+    
+    # Port mapping - makes n8n accessible from your browser
+    ports:
+      - "5678:5678"                       # External:Internal port mapping
+    
+    # Service dependencies
+    links:
+      - postgres                          # Creates network link to postgres service
+    
+    # Persistent storage for n8n files (workflows, logs, etc.)
+    volumes:
+      - n8n_storage:/home/node/.n8n       # Mount named volume for n8n data
+    
+    # Startup dependency - wait for database to be healthy before starting
+    depends_on:
+      postgres:
+        condition: service_healthy        # Only start when PostgreSQL is ready
+    
+    # Network configuration
+    networks:
+      - n8n_network
+
+# =============================================================================
+# PERSISTENT STORAGE VOLUMES
+# These store data permanently, even when containers are stopped/restarted
+# =============================================================================
+volumes:
+  postgres_storage:                       # Stores database files
+  n8n_storage:                           # Stores n8n workflows and settings
+
+# =============================================================================
+# NETWORK CONFIGURATION
+# Creates isolated network for secure communication between services
+# =============================================================================
+networks:
+  n8n_network:                           # Custom network for this application
+    driver: bridge                        # Bridge driver for container communication
